@@ -32,7 +32,7 @@ WSE trend analysis in permafrost-region lakes.
 
 | Parameter | Default | Column | What it does |
 |---|---|---|---|
-| `ice_clim_f` | `<= 1` | `ice_clim_f` | Climatological ice flag. `0` = ice-free, `1` = ice-affected (partially frozen, may still be usable), `2` = ice-covered (unreliable). Set to `0` for ice-free only. |
+| `ice_clim_f` | `<= 2` (no filter) | `ice_clim_f` | Climatological ice flag. `0` = ice-free, `1` = ice-affected (partially frozen, may still be usable), `2` = ice-covered (unreliable). Set to `0` for ice-free only, `1` to include ice-affected. |
 | `xovr_cal_q` | `<= 1` | `xovr_cal_q` | Crossover calibration quality. `0` = good, `1` = acceptable, `2+` = suspect. Set to `0` for highest-quality only. |
 | `wse_u` | `< 0.1 m` | `wse_u` | WSE measurement uncertainty. Higher values indicate the height retrieval is less precise. |
 | `wse_std` | `> 0, < 0.4 m` | `wse_std` | Within-lake WSE standard deviation. Large values suggest contamination from land, ice, or layover. `wse_std = 0` usually means only one pixel was observed. |

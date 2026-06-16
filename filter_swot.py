@@ -28,12 +28,14 @@ import pandas as pd
 
 # ── Default thresholds ────────────────────────────────────────────────
 DEFAULTS = {
-    "ice_clim_f": 1,      # max allowed ice flag (0=ice-free, 1=ice-affected, 2=ice-covered)
+    "ice_clim_f": 2,      # max allowed ice flag (0=ice-free, 1=ice-affected, 2=ice-covered)
     "xovr_cal_q": 1,      # max allowed crossover cal quality (0=good, 1=acceptable, 2+=suspect)
     "wse_u": 0.1,         # max WSE uncertainty in metres
     "wse_std": 0.4,       # max within-lake WSE std dev in metres
     "dark_frac": 0.5,     # max dark water fraction
     "partial_f": False,   # if True, keep only fully-observed lakes (partial_f == 0)
+    "start_date": "2023-07-21",  # SWOT science orbit start
+    "end_date": None,     # no default end date
     "outlier_window": 5,  # rolling-median window size for outlier removal
     "outlier_thresh": 2.0, # max deviation from local median in metres
 }
@@ -47,9 +49,11 @@ def filter_swot(
     wse_std=DEFAULTS["wse_std"],
     dark_frac=DEFAULTS["dark_frac"],
     require_full_obs=DEFAULTS["partial_f"],
+    start_date=DEFAULTS["start_date"],
+    end_date=DEFAULTS["end_date"],
     outlier_window=DEFAULTS["outlier_window"],
     outlier_thresh=DEFAULTS["outlier_thresh"],
-    remove_outliers=True,
+    remove_outliers=False,
 ):
     """
     Filter a SWOT LakeSP DataFrame.
@@ -76,12 +80,17 @@ def filter_swot(
         If True, keep only fully-observed passes (partial_f == 0). Use this
         when relying on SWOT area_total, since partial observations
         underestimate lake area. Default False.
+    start_date : str or None
+        Earliest date to keep (inclusive), as 'YYYY-MM-DD'. Default '2023-07-21'
+        (SWOT science orbit start). Set to None to disable.
+    end_date : str or None
+        Latest date to keep (inclusive), as 'YYYY-MM-DD'. Default None (no limit).
     outlier_window : int
         Number of observations in the rolling-median outlier window.
     outlier_thresh : float
         Max allowed deviation (m) from the local rolling median.
     remove_outliers : bool
-        Whether to apply rolling-median outlier removal (default True).
+        Whether to apply rolling-median outlier removal (default False).
 
     Returns
     -------
@@ -102,6 +111,13 @@ def filter_swot(
         out[time_col] = pd.to_datetime(out[time_col], format="ISO8601", errors="coerce")
         out = out.dropna(subset=[time_col]).sort_values(time_col)
         out = out.drop_duplicates(subset=[time_col], keep="last")
+
+    # ── Date range filter ────────────────────────────────────────────
+    if time_col is not None:
+        if start_date is not None:
+            out = out[out[time_col] >= pd.Timestamp(start_date)]
+        if end_date is not None:
+            out = out[out[time_col] <= pd.Timestamp(end_date)]
 
     # ── Replace SWOT fill values ──────────────────────────────────────
     # Hydrocron uses -999999999999; parquet uses -9999
@@ -146,6 +162,55 @@ def filter_swot(
     return out
 
 
+# ── SQL WHERE clause builder ──────────────────────────────────────────
+
+def filter_swot_sql(
+    prefix="p",
+    time_col="t_start",
+    ice_clim_f=DEFAULTS["ice_clim_f"],
+    xovr_cal_q=DEFAULTS["xovr_cal_q"],
+    wse_u=DEFAULTS["wse_u"],
+    wse_std=DEFAULTS["wse_std"],
+    start_date=DEFAULTS["start_date"],
+    end_date=DEFAULTS["end_date"],
+):
+    """
+    Build a SQL WHERE clause for filtering SWOT LakeSP parquet data.
+
+    Returns a string of AND-joined conditions (no leading WHERE/AND).
+    Use in DuckDB queries like: WHERE {filter_swot_sql()}
+
+    Parameters
+    ----------
+    prefix : str
+        Table alias (default 'p').
+    time_col : str
+        Name of the timestamp column (default 't_start').
+    ice_clim_f, xovr_cal_q, wse_u, wse_std : same as filter_swot().
+    start_date, end_date : str or None
+        Date bounds as 'YYYY-MM-DD'.
+
+    Returns
+    -------
+    str
+        SQL fragment, e.g. "p.wse > 0 AND p.wse_std > 0 AND ..."
+    """
+    p = f"{prefix}." if prefix else ""
+    clauses = [
+        f"{p}wse > 0",
+        f"{p}wse_std > 0",
+        f"{p}wse_std < {wse_std}",
+        f"{p}wse_u < {wse_u}",
+        f"{p}ice_clim_f <= {ice_clim_f}",
+        f"{p}xovr_cal_q <= {xovr_cal_q}",
+    ]
+    if start_date is not None:
+        clauses.append(f"{p}{time_col} >= '{start_date}'")
+    if end_date is not None:
+        clauses.append(f"{p}{time_col} <= '{end_date}'")
+    return "\n        AND ".join(clauses)
+
+
 # ── CLI entry point ───────────────────────────────────────────────────
 
 def main():
@@ -163,6 +228,10 @@ def main():
     parser.add_argument("--dark-frac", type=float, default=DEFAULTS["dark_frac"])
     parser.add_argument("--require-full-obs", action="store_true",
                         help="Keep only fully-observed passes (partial_f == 0). Use when analyzing SWOT area.")
+    parser.add_argument("--start-date", type=str, default=DEFAULTS["start_date"],
+                        help="Earliest date to keep, YYYY-MM-DD (default: 2023-07-21)")
+    parser.add_argument("--end-date", type=str, default=DEFAULTS["end_date"],
+                        help="Latest date to keep, YYYY-MM-DD (default: no limit)")
     parser.add_argument("--outlier-window", type=int, default=DEFAULTS["outlier_window"])
     parser.add_argument("--outlier-thresh", type=float, default=DEFAULTS["outlier_thresh"])
     parser.add_argument("--no-outlier-removal", action="store_true")
@@ -184,6 +253,8 @@ def main():
         wse_std=args.wse_std,
         dark_frac=args.dark_frac,
         require_full_obs=args.require_full_obs,
+        start_date=args.start_date,
+        end_date=args.end_date,
         outlier_window=args.outlier_window,
         outlier_thresh=args.outlier_thresh,
         remove_outliers=not args.no_outlier_removal,
